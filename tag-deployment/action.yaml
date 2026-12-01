@@ -7,11 +7,21 @@ branding:
 author: 'Kusari'
 inputs:
   sbom-id:
-    description: 'Kusari Platform SBOM ID of the deployed image SBOM. The root kusari-ingest action''s `sbom-id` output.'
-    required: true
+    description: 'Kusari Platform SBOM ID of the deployed image SBOM. The root kusari-ingest action''s `sbom-id` output. Required unless commit-sha is set.'
+    required: false
+    default: ""
   sbom-version-id:
-    description: 'Kusari Platform version ID of the deployed image SBOM version. The root kusari-ingest action''s `sbom-version-id` output.'
-    required: true
+    description: 'Kusari Platform version ID of the deployed image SBOM version. The root kusari-ingest action''s `sbom-version-id` output. Required unless commit-sha is set.'
+    required: false
+    default: ""
+  commit-sha:
+    description: 'Full commit SHA the image SBOM was uploaded with (the root action''s commit-sha input). Instead of sbom-id and sbom-version-id, tags the newest image SBOM version uploaded with that commit.'
+    required: false
+    default: ""
+  name:
+    description: 'With commit-sha, the image SBOM to tag when the commit built several: its full name, or the end of it after a "/".'
+    required: false
+    default: ""
   value:
     description: 'Where the version is deployed, such as prod. Tagged as <label>=<value>.'
     required: true
@@ -20,7 +30,7 @@ inputs:
     required: false
     default: "environment"
   commit-time:
-    description: 'Committer date of the deployed commit, RFC3339. When empty, it is looked up for github.sha in github.repository with github-token. Pass it when the deploy runs in a different repo or commit than the build.'
+    description: 'Committer date of the deployed commit, RFC3339. When empty, it is looked up for commit-sha (or github.sha when commit-sha is empty) in github.repository with github-token. Pass it when the deploy runs in a different repo than the build, or, without commit-sha, at a different commit.'
     required: false
     default: ""
   github-token:
@@ -63,7 +73,7 @@ runs:
     - name: Install kusari CLI
       shell: bash
       env:
-        KUSARI_CLI_VERSION: "2.15.2"   # keep in sync with the root action.yaml
+        KUSARI_CLI_VERSION: "2.16.0"   # keep in sync with the root action.yaml
         FAIL_ON_ERROR: ${{ inputs.fail-on-error == 'true' }}
       run: |
         set -euo pipefail
@@ -101,6 +111,8 @@ runs:
         # Inputs reach the shell only through env, to avoid shell injection.
         INPUT_SBOM_ID: ${{ inputs.sbom-id }}
         INPUT_SBOM_VERSION_ID: ${{ inputs.sbom-version-id }}
+        INPUT_COMMIT_SHA: ${{ inputs.commit-sha }}
+        INPUT_NAME: ${{ inputs.name }}
         INPUT_VALUE: ${{ inputs.value }}
         INPUT_LABEL: ${{ inputs.label }}
         INPUT_COMMIT_TIME: ${{ inputs.commit-time }}

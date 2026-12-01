@@ -21,15 +21,25 @@ tag_failed() {
   exit 0
 }
 
-# The message of the last "Error: " line cobra printed, or a fallback naming the exit status.
+# The last error cobra printed: its "Error: " line and the indented lines after it,
+# such as the image SBOMs the --commit-sha pick lists. Falls back to naming the exit status.
 cli_error() {
   local msg
-  msg="$(grep '^Error: ' "$1" | tail -1 | sed 's/^Error: //')"
+  msg="$(awk '/^Error: / { msg = substr($0, 8); in_err = 1; next }
+    in_err && /^[ \t]/ { msg = msg "\n" $0; next }
+    { in_err = 0 }
+    END { printf "%s", msg }' "$1")"
   printf '%s' "${msg:-$2 exited with status $3}"
 }
 
-if [ -z "${INPUT_SBOM_ID}" ] || [ -z "${INPUT_SBOM_VERSION_ID}" ]; then
-  tag_failed "sbom-id and sbom-version-id are required. The root kusari-ingest action sets them only when results-file or map-components is set."
+if [ -n "${INPUT_COMMIT_SHA}" ]; then
+  if [ -n "${INPUT_SBOM_ID}" ] || [ -n "${INPUT_SBOM_VERSION_ID}" ]; then
+    tag_failed "Pass commit-sha, or sbom-id and sbom-version-id, not both."
+  fi
+elif [ -n "${INPUT_NAME}" ]; then
+  tag_failed "name picks an image SBOM at commit-sha, so it needs commit-sha. Pass commit-sha, or drop name."
+elif [ -z "${INPUT_SBOM_ID}" ] || [ -z "${INPUT_SBOM_VERSION_ID}" ]; then
+  tag_failed "Pass sbom-id and sbom-version-id, or commit-sha. The root kusari-ingest action sets the sbom-id and sbom-version-id outputs only when results-file or map-components is set."
 fi
 
 if ! command -v kusari >/dev/null; then
@@ -37,17 +47,20 @@ if ! command -v kusari >/dev/null; then
 fi
 
 commit_time="${INPUT_COMMIT_TIME}"
+# Set when the lookup fails. Warned only after the CLI runs, if the commit time would have mattered.
+lookup_failed=""
 if [ -z "${commit_time}" ]; then
+  lookup_sha="${INPUT_COMMIT_SHA:-${GITHUB_SHA}}"
   body="$(mktemp)"
   http_status="$(curl -sS --max-time 30 -o "${body}" -w '%{http_code}' \
     -H "Authorization: Bearer ${INPUT_GITHUB_TOKEN}" \
     -H "Accept: application/vnd.github+json" \
-    "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/git/commits/${GITHUB_SHA}")"
+    "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/git/commits/${lookup_sha}")"
   if [ "${http_status}" = "200" ]; then
     commit_time="$(jq -r '.committer.date // empty' "${body}")"
   fi
   if [ -z "${commit_time}" ]; then
-    echo "::warning title=Commit time not found::Could not read the committer date of ${GITHUB_SHA} in ${GITHUB_REPOSITORY} (HTTP ${http_status}). Tagging without --commit-time. Give the token contents: read, or pass commit-time."
+    lookup_failed="Could not read the committer date of ${lookup_sha} in ${GITHUB_REPOSITORY} (HTTP ${http_status}), and the source SBOM has no version at the image's commit, so its version was picked by the image version's upload time instead. Pass commit-time to pick it by the commit time."
   fi
 fi
 
@@ -78,10 +91,16 @@ if [ "${status}" -ne 0 ]; then
   tag_failed "$(cli_error "${stderr_file}" "kusari auth login" "${status}")"
 fi
 
-tag=(kusari platform sboms tag-deployment "${INPUT_SBOM_ID}" "${INPUT_SBOM_VERSION_ID}" "${INPUT_VALUE}"
-  --label="${INPUT_LABEL}" --tenant-endpoint="${INPUT_TENANT_ENDPOINT}")
-[ -n "${commit_time}" ] && tag+=(--commit-time="${commit_time}")
-"${tag[@]}" >"${stdout_file}" 2>"${stderr_file}"
+tag_cmd=(kusari platform sboms tag-deployment)
+if [ -n "${INPUT_COMMIT_SHA}" ]; then
+  tag_cmd+=(--commit-sha="${INPUT_COMMIT_SHA}")
+  [ -n "${INPUT_NAME}" ] && tag_cmd+=(--name="${INPUT_NAME}")
+else
+  tag_cmd+=("${INPUT_SBOM_ID}" "${INPUT_SBOM_VERSION_ID}")
+fi
+tag_cmd+=("${INPUT_VALUE}" --label="${INPUT_LABEL}" --tenant-endpoint="${INPUT_TENANT_ENDPOINT}")
+[ -n "${commit_time}" ] && tag_cmd+=(--commit-time="${commit_time}")
+"${tag_cmd[@]}" >"${stdout_file}" 2>"${stderr_file}"
 status=$?
 cat "${stderr_file}" >&2
 cat "${stdout_file}"
@@ -100,6 +119,10 @@ not_tagged="$(jq -r 'select(.source.result? == "not_tagged")
 if [ -n "${not_tagged}" ]; then
   echo "::warning title=Source SBOM not tagged::$(escape "${not_tagged}")"
   echo "${not_tagged}" >> "${GITHUB_STEP_SUMMARY}"
+fi
+
+if [ -n "${lookup_failed}" ] && [ "$(jq -r '.source.version_found_by? // empty' "${stdout_file}")" = "newest_before_commit" ]; then
+  echo "::warning title=Commit time not found::$(escape "${lookup_failed}")"
 fi
 
 if [ "${status}" -ne 0 ]; then
