@@ -150,6 +150,11 @@ cat > "$WORK/not-tagged.json" <<'EOF'
  "image": {"sbom_id": 42, "version_id": 99, "result": "created", "ended_version_ids": []},
  "source": {"sbom_id": 7, "name": "app-src", "result": "not_tagged", "ended_version_ids": [], "message": "no version before the commit time"}}
 EOF
+cat > "$WORK/by-time.json" <<'EOF'
+{"label": "environment", "value": "prod",
+ "image": {"sbom_id": 42, "version_id": 99, "result": "created", "ended_version_ids": []},
+ "source": {"sbom_id": 7, "name": "app-src", "version_id": 69, "version_found_by": "newest_before_commit", "result": "created", "ended_version_ids": []}}
+EOF
 echo '{"committer": {"date": "2026-10-01T12:00:00Z"}}' > "$WORK/commit.json"
 
 # Runs the tagging script as its action.yaml step does. Extra VAR=value
@@ -160,7 +165,7 @@ run_tag() {
     GITHUB_OUTPUT="$WORK/tag-output" GITHUB_STEP_SUMMARY="$WORK/tag-summary" \
     GITHUB_API_URL=https://api.github.com GITHUB_REPOSITORY=kusaridev/e2e GITHUB_SHA=abc123 \
     MOCK_TAG_OUTPUT="$WORK/tagged.json" MOCK_CURL_BODY="$WORK/commit.json" \
-    INPUT_SBOM_ID=42 INPUT_SBOM_VERSION_ID=99 INPUT_VALUE=prod INPUT_LABEL=environment \
+    INPUT_SBOM_ID=42 INPUT_SBOM_VERSION_ID=99 INPUT_COMMIT_SHA= INPUT_NAME= INPUT_VALUE=prod INPUT_LABEL=environment \
     INPUT_COMMIT_TIME= INPUT_GITHUB_TOKEN=gh-token \
     INPUT_TENANT_ENDPOINT=https://demo.api.us.kusari.cloud INPUT_CLIENT_ID=a INPUT_CLIENT_SECRET=b \
     INPUT_TOKEN_ENDPOINT=https://auth.us.kusari.cloud/oauth2/token INPUT_CONSOLE_URL= INPUT_PLATFORM_URL= \
@@ -180,12 +185,22 @@ assert_eq "result output holds the CLI's JSON" "created" \
   "$(sed '1d;$d' "$WORK/tag-output" | jq -r '.source.result')"
 assert_not_contains "no annotations on success" "title=" "$out"
 
-# --- CLI fails, fail-on-error at its default: warning, step passes (wrong code: failing the deploy) ---
-out=$(run_tag MOCK_TAG_ERROR="failed to move tag environment=prod on SBOM #42: 401 Unauthorized" \
-  INPUT_COMMIT_TIME=2026-09-30T08:00:00Z)
+# --- commit-sha and name: lookup and CLI use the SHA, not github.sha (wrong code: passing the IDs, or looking up github.sha) ---
+SHA=0123456789abcdef0123456789abcdef01234567
+out=$(run_tag INPUT_SBOM_ID= INPUT_SBOM_VERSION_ID= INPUT_COMMIT_SHA=$SHA INPUT_NAME=acme/api)
+assert_eq "commit-sha run exits 0" "0" "$?"
+assert_contains "commit lookup reads commit-sha" "https://api.github.com/repos/kusaridev/e2e/git/commits/$SHA" "$out"
+assert_eq "tag-deployment gets commit-sha and name instead of IDs" \
+  "mock tag-deployment: platform sboms tag-deployment --commit-sha=$SHA --name=acme/api prod --label=environment --tenant-endpoint=https://demo.api.us.kusari.cloud --commit-time=2026-10-01T12:00:00Z" \
+  "$(grep 'mock tag-deployment' <<<"$out")"
+
+# --- CLI fails with a multi-line error, fail-on-error at its default: warning with the whole error, step passes
+#     (wrong code: failing the deploy, or keeping only the "Error: " line and losing the image list) ---
+out=$(run_tag INPUT_SBOM_ID= INPUT_SBOM_VERSION_ID= INPUT_COMMIT_SHA=$SHA INPUT_COMMIT_TIME=2026-09-30T08:00:00Z \
+  MOCK_TAG_ERROR=$'2 image SBOMs at commit abc, so nothing was tagged; pass --name to pick one:\n  ghcr.io/acme/api (SBOM 42)\n  ghcr.io/acme/web (SBOM 43)')
 assert_eq "failed tag passes by default" "0" "$?"
-assert_contains "failed tag warns with the CLI's error" \
-  "::warning title=Deployment tag failed::failed to move tag environment=prod on SBOM #42: 401 Unauthorized" "$out"
+assert_contains "failed tag warns with the CLI's whole error" \
+  "::warning title=Deployment tag failed::2 image SBOMs at commit abc, so nothing was tagged; pass --name to pick one:%0A  ghcr.io/acme/api (SBOM 42)%0A  ghcr.io/acme/web (SBOM 43)" "$out"
 assert_contains "commit-time input passed as is" "--commit-time=2026-09-30T08:00:00Z" "$out"
 assert_not_contains "commit-time input skips the API lookup" "mock curl" "$out"
 
@@ -193,22 +208,41 @@ assert_not_contains "commit-time input skips the API lookup" "mock curl" "$out"
 out=$(run_tag MOCK_TAG_ERROR="boom" INPUT_FAIL_ON_ERROR=true)
 assert_eq "failed tag fails with fail-on-error" "1" "$?"
 
-# --- source not tagged: warning and summary line in the CLI's wording (wrong code: missing it on exit 0) ---
-out=$(run_tag MOCK_TAG_OUTPUT="$WORK/not-tagged.json")
+# --- one form at a time: failed tag naming the inputs, CLI not run (wrong code: running the CLI with a mixed form) ---
+check_rejected() {
+  local case_name="$1" message="$2"; shift 2
+  out=$(run_tag "$@")
+  assert_contains "$case_name: failed tag says which inputs to pass" "::warning title=Deployment tag failed::$message" "$out"
+  assert_not_contains "$case_name: CLI not run" "mock tag-deployment" "$out"
+}
+check_rejected "commit-sha with IDs" "Pass commit-sha, or sbom-id and sbom-version-id, not both." INPUT_COMMIT_SHA=$SHA
+check_rejected "name without commit-sha" "name picks an image SBOM at commit-sha, so it needs commit-sha." INPUT_NAME=acme/api
+check_rejected "no IDs, no commit-sha" "Pass sbom-id and sbom-version-id, or commit-sha." INPUT_SBOM_VERSION_ID=
+
+# --- source not tagged after a failed lookup: only the not-tagged warning and summary line
+#     (wrong code: missing it on exit 0, or warning about the commit time whenever the source didn't match the commit) ---
+out=$(run_tag MOCK_TAG_OUTPUT="$WORK/not-tagged.json" MOCK_CURL_STATUS=403)
 assert_eq "not tagged source passes" "0" "$?"
 assert_contains "not tagged source warns" \
   "::warning title=Source SBOM not tagged::Source SBOM 7 (app-src) was not tagged environment=prod: no version before the commit time." "$out"
 assert_eq "not tagged source in step summary" \
   "Source SBOM 7 (app-src) was not tagged environment=prod: no version before the commit time." "$(cat "$WORK/tag-summary")"
+assert_not_contains "no commit time warning when the source was not tagged" "Commit time not found" "$out"
 
-# --- commit lookup 403: warning, tags without --commit-time (wrong code: passing an empty --commit-time, which the CLI rejects) ---
+# --- commit lookup 403, source matched the commit: tags without --commit-time, no warning
+#     (wrong code: passing an empty --commit-time, which the CLI rejects, or warning when the commit time was never used) ---
 out=$(run_tag MOCK_CURL_STATUS=403)
 assert_eq "commit lookup failure passes" "0" "$?"
-assert_contains "commit lookup failure warns with status" "::warning title=Commit time not found::" "$out"
-assert_contains "commit lookup warning names HTTP status" "(HTTP 403)" "$out"
+assert_not_contains "no commit time warning when the source matched the commit" "title=" "$out"
 assert_eq "tags without --commit-time after failed lookup" \
   "mock tag-deployment: platform sboms tag-deployment 42 99 prod --label=environment --tenant-endpoint=https://demo.api.us.kusari.cloud" \
   "$(grep 'mock tag-deployment' <<<"$out")"
+
+# --- commit lookup 403, source picked by time: warning naming the commit, repo and status
+#     (wrong code: dropping the warning altogether) ---
+out=$(run_tag MOCK_CURL_STATUS=403 MOCK_TAG_OUTPUT="$WORK/by-time.json")
+assert_contains "commit time warning when the source was picked by time" \
+  "::warning title=Commit time not found::Could not read the committer date of abc123 in kusaridev/e2e (HTTP 403)" "$out"
 
 echo
 echo "$PASS passed, $FAIL failed"

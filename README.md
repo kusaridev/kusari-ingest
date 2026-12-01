@@ -96,7 +96,7 @@ With `map-components: true`, the kusari CLI (`kusari platform upload --map-compo
 
 ### Tagging a deployment
 
-To tag the deployed image SBOM version, and the source SBOM version deployed with it, with `environment=prod` (or any label and value), run the [`kusaridev/kusari-ingest/tag-deployment`](tag-deployment/README.md) action after the deploy. It takes the root action's `sbom-id` and `sbom-version-id` outputs. See its [README](tag-deployment/README.md) for a build-then-deploy example.
+To tag the deployed image SBOM version, and the source SBOM version deployed with it, with `environment=prod` (or any label and value), run the [`kusaridev/kusari-ingest/tag-deployment`](tag-deployment/README.md) action after the deploy. It takes the root action's `sbom-id` and `sbom-version-id` outputs, or, for a deploy pipeline that has only the commit SHA, the `commit-sha` the build uploaded with. See its [README](tag-deployment/README.md) for examples of both.
 
 ## Inputs
 
