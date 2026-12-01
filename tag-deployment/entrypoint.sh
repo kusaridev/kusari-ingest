@@ -91,16 +91,16 @@ if [ "${status}" -ne 0 ]; then
   tag_failed "$(cli_error "${stderr_file}" "kusari auth login" "${status}")"
 fi
 
-tag=(kusari platform sboms tag-deployment)
+tag_cmd=(kusari platform sboms tag-deployment)
 if [ -n "${INPUT_COMMIT_SHA}" ]; then
-  tag+=(--commit-sha="${INPUT_COMMIT_SHA}")
-  [ -n "${INPUT_NAME}" ] && tag+=(--name="${INPUT_NAME}")
+  tag_cmd+=(--commit-sha="${INPUT_COMMIT_SHA}")
+  [ -n "${INPUT_NAME}" ] && tag_cmd+=(--name="${INPUT_NAME}")
 else
-  tag+=("${INPUT_SBOM_ID}" "${INPUT_SBOM_VERSION_ID}")
+  tag_cmd+=("${INPUT_SBOM_ID}" "${INPUT_SBOM_VERSION_ID}")
 fi
-tag+=("${INPUT_VALUE}" --label="${INPUT_LABEL}" --tenant-endpoint="${INPUT_TENANT_ENDPOINT}")
-[ -n "${commit_time}" ] && tag+=(--commit-time="${commit_time}")
-"${tag[@]}" >"${stdout_file}" 2>"${stderr_file}"
+tag_cmd+=("${INPUT_VALUE}" --label="${INPUT_LABEL}" --tenant-endpoint="${INPUT_TENANT_ENDPOINT}")
+[ -n "${commit_time}" ] && tag_cmd+=(--commit-time="${commit_time}")
+"${tag_cmd[@]}" >"${stdout_file}" 2>"${stderr_file}"
 status=$?
 cat "${stderr_file}" >&2
 cat "${stdout_file}"
