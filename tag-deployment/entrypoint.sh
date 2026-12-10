@@ -33,8 +33,12 @@ cli_error() {
 }
 
 if [ -n "${INPUT_COMMIT_SHA}" ]; then
-  if [ -n "${INPUT_SBOM_ID}" ] || [ -n "${INPUT_SBOM_VERSION_ID}" ]; then
-    tag_failed "Pass commit-sha, or sbom-id and sbom-version-id, not both."
+  if [ -n "${INPUT_SBOM_ID}" ] || [ -n "${INPUT_SBOM_VERSION_ID}" ] || [ -n "${INPUT_IMAGE_DIGEST}" ]; then
+    tag_failed "Pass commit-sha, or sbom-id and sbom-version-id, or image-digest not multiple."
+  fi
+elif [ -n "${INPUT_IMAGE_DIGEST}" ]; then
+  if [ -n "${INPUT_SBOM_ID}" ] || [ -n "${INPUT_SBOM_VERSION_ID}" ] || [ -n "${INPUT_COMMIT_SHA}" ]; then
+    tag_failed "Pass image-digest, or sbom-id and sbom-version-id, or commit-sha, not multiple."
   fi
 elif [ -n "${INPUT_NAME}" ]; then
   tag_failed "name picks an image SBOM at commit-sha, so it needs commit-sha. Pass commit-sha, or drop name."
@@ -94,6 +98,9 @@ fi
 tag_cmd=(kusari platform sboms tag-deployment)
 if [ -n "${INPUT_COMMIT_SHA}" ]; then
   tag_cmd+=(--commit-sha="${INPUT_COMMIT_SHA}")
+  [ -n "${INPUT_NAME}" ] && tag_cmd+=(--name="${INPUT_NAME}")
+elif [ -n "${INPUT_IMAGE_DIGEST}" ]; then
+  tag_cmd+=(--image-digest="${INPUT_IMAGE_DIGEST}")
   [ -n "${INPUT_NAME}" ] && tag_cmd+=(--name="${INPUT_NAME}")
 else
   tag_cmd+=("${INPUT_SBOM_ID}" "${INPUT_SBOM_VERSION_ID}")
