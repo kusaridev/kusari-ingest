@@ -228,6 +228,7 @@ check_rejected() {
 }
 ONE_FORM="Pass only one of: sbom-id and sbom-version-id, commit-sha, or image-digest."
 check_rejected "commit-sha with IDs" "$ONE_FORM" INPUT_COMMIT_SHA=$SHA
+check_rejected "image-digest with IDs" "$ONE_FORM" INPUT_IMAGE_DIGEST=$DIGEST
 check_rejected "image-digest with commit-sha" "$ONE_FORM" INPUT_SBOM_ID= INPUT_SBOM_VERSION_ID= INPUT_COMMIT_SHA=$SHA INPUT_IMAGE_DIGEST=$DIGEST
 check_rejected "name without commit-sha or image-digest" "name picks an image SBOM at commit-sha or image-digest, so it needs one of them." INPUT_NAME=acme/api
 check_rejected "no IDs, commit-sha or image-digest" "Pass sbom-id and sbom-version-id, commit-sha, or image-digest." INPUT_SBOM_VERSION_ID=
