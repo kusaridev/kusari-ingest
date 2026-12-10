@@ -165,7 +165,7 @@ run_tag() {
     GITHUB_OUTPUT="$WORK/tag-output" GITHUB_STEP_SUMMARY="$WORK/tag-summary" \
     GITHUB_API_URL=https://api.github.com GITHUB_REPOSITORY=kusaridev/e2e GITHUB_SHA=abc123 \
     MOCK_TAG_OUTPUT="$WORK/tagged.json" MOCK_CURL_BODY="$WORK/commit.json" \
-    INPUT_SBOM_ID=42 INPUT_SBOM_VERSION_ID=99 INPUT_COMMIT_SHA= INPUT_NAME= INPUT_VALUE=prod INPUT_LABEL=environment \
+    INPUT_SBOM_ID=42 INPUT_SBOM_VERSION_ID=99 INPUT_COMMIT_SHA= INPUT_IMAGE_DIGEST= INPUT_NAME= INPUT_VALUE=prod INPUT_LABEL=environment \
     INPUT_COMMIT_TIME= INPUT_GITHUB_TOKEN=gh-token \
     INPUT_TENANT_ENDPOINT=https://demo.api.us.kusari.cloud INPUT_CLIENT_ID=a INPUT_CLIENT_SECRET=b \
     INPUT_TOKEN_ENDPOINT=https://auth.us.kusari.cloud/oauth2/token INPUT_CONSOLE_URL= INPUT_PLATFORM_URL= \
@@ -194,6 +194,17 @@ assert_eq "tag-deployment gets commit-sha and name instead of IDs" \
   "mock tag-deployment: platform sboms tag-deployment --commit-sha=$SHA --name=acme/api prod --label=environment --tenant-endpoint=https://demo.api.us.kusari.cloud --commit-time=2026-10-01T12:00:00Z" \
   "$(grep 'mock tag-deployment' <<<"$out")"
 
+# --- image-digest and name, source picked by time: passed as is, no commit time lookup or warning
+#     (wrong code: looking up github.sha and passing its time, warning "Commit time not found", or dropping name) ---
+DIGEST=ghcr.io/acme/api@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+out=$(run_tag INPUT_SBOM_ID= INPUT_SBOM_VERSION_ID= INPUT_IMAGE_DIGEST=$DIGEST INPUT_NAME=acme/api MOCK_TAG_OUTPUT="$WORK/by-time.json")
+assert_eq "image-digest run exits 0" "0" "$?"
+assert_eq "tag-deployment gets image-digest and name, no commit time" \
+  "mock tag-deployment: platform sboms tag-deployment --image-digest=$DIGEST --name=acme/api prod --label=environment --tenant-endpoint=https://demo.api.us.kusari.cloud" \
+  "$(grep 'mock tag-deployment' <<<"$out")"
+assert_not_contains "image-digest skips the commit lookup" "mock curl" "$out"
+assert_not_contains "no annotations with image-digest" "title=" "$out"
+
 # --- CLI fails with a multi-line error, fail-on-error at its default: warning with the whole error, step passes
 #     (wrong code: failing the deploy, or keeping only the "Error: " line and losing the image list) ---
 out=$(run_tag INPUT_SBOM_ID= INPUT_SBOM_VERSION_ID= INPUT_COMMIT_SHA=$SHA INPUT_COMMIT_TIME=2026-09-30T08:00:00Z \
@@ -215,9 +226,12 @@ check_rejected() {
   assert_contains "$case_name: failed tag says which inputs to pass" "::warning title=Deployment tag failed::$message" "$out"
   assert_not_contains "$case_name: CLI not run" "mock tag-deployment" "$out"
 }
-check_rejected "commit-sha with IDs" "Pass commit-sha, or sbom-id and sbom-version-id, not both." INPUT_COMMIT_SHA=$SHA
-check_rejected "name without commit-sha" "name picks an image SBOM at commit-sha, so it needs commit-sha." INPUT_NAME=acme/api
-check_rejected "no IDs, no commit-sha" "Pass sbom-id and sbom-version-id, or commit-sha." INPUT_SBOM_VERSION_ID=
+ONE_FORM="Pass only one of: sbom-id and sbom-version-id, commit-sha, or image-digest."
+check_rejected "commit-sha with IDs" "$ONE_FORM" INPUT_COMMIT_SHA=$SHA
+check_rejected "image-digest with IDs" "$ONE_FORM" INPUT_IMAGE_DIGEST=$DIGEST
+check_rejected "image-digest with commit-sha" "$ONE_FORM" INPUT_SBOM_ID= INPUT_SBOM_VERSION_ID= INPUT_COMMIT_SHA=$SHA INPUT_IMAGE_DIGEST=$DIGEST
+check_rejected "name without commit-sha or image-digest" "name picks an image SBOM at commit-sha or image-digest, so it needs one of them." INPUT_NAME=acme/api
+check_rejected "no IDs, commit-sha or image-digest" "Pass sbom-id and sbom-version-id, commit-sha, or image-digest." INPUT_SBOM_VERSION_ID=
 
 # --- source not tagged after a failed lookup: only the not-tagged warning and summary line
 #     (wrong code: missing it on exit 0, or warning about the commit time whenever the source didn't match the commit) ---

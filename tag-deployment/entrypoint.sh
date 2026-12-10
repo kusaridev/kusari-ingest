@@ -32,14 +32,14 @@ cli_error() {
   printf '%s' "${msg:-$2 exited with status $3}"
 }
 
-if [ -n "${INPUT_COMMIT_SHA}" ]; then
-  if [ -n "${INPUT_SBOM_ID}" ] || [ -n "${INPUT_SBOM_VERSION_ID}" ]; then
-    tag_failed "Pass commit-sha, or sbom-id and sbom-version-id, not both."
+if [ -n "${INPUT_COMMIT_SHA}" ] || [ -n "${INPUT_IMAGE_DIGEST}" ]; then
+  if [ -n "${INPUT_SBOM_ID}" ] || [ -n "${INPUT_SBOM_VERSION_ID}" ] || { [ -n "${INPUT_COMMIT_SHA}" ] && [ -n "${INPUT_IMAGE_DIGEST}" ]; }; then
+    tag_failed "Pass only one of: sbom-id and sbom-version-id, commit-sha, or image-digest."
   fi
 elif [ -n "${INPUT_NAME}" ]; then
-  tag_failed "name picks an image SBOM at commit-sha, so it needs commit-sha. Pass commit-sha, or drop name."
+  tag_failed "name picks an image SBOM at commit-sha or image-digest, so it needs one of them. Pass commit-sha or image-digest, or drop name."
 elif [ -z "${INPUT_SBOM_ID}" ] || [ -z "${INPUT_SBOM_VERSION_ID}" ]; then
-  tag_failed "Pass sbom-id and sbom-version-id, or commit-sha. The root kusari-ingest action sets the sbom-id and sbom-version-id outputs only when results-file or map-components is set."
+  tag_failed "Pass sbom-id and sbom-version-id, commit-sha, or image-digest. The root kusari-ingest action sets the sbom-id and sbom-version-id outputs only when results-file or map-components is set."
 fi
 
 if ! command -v kusari >/dev/null; then
@@ -49,7 +49,9 @@ fi
 commit_time="${INPUT_COMMIT_TIME}"
 # Set when the lookup fails. Warned only after the CLI runs, if the commit time would have mattered.
 lookup_failed=""
-if [ -z "${commit_time}" ]; then
+# With image-digest the deploy usually runs apart from the build, so github.sha is not the image's
+# commit; the CLI falls back to the image version's own commit and upload time instead.
+if [ -z "${commit_time}" ] && [ -z "${INPUT_IMAGE_DIGEST}" ]; then
   lookup_sha="${INPUT_COMMIT_SHA:-${GITHUB_SHA}}"
   body="$(mktemp)"
   http_status="$(curl -sS --max-time 30 -o "${body}" -w '%{http_code}' \
@@ -94,10 +96,13 @@ fi
 tag_cmd=(kusari platform sboms tag-deployment)
 if [ -n "${INPUT_COMMIT_SHA}" ]; then
   tag_cmd+=(--commit-sha="${INPUT_COMMIT_SHA}")
-  [ -n "${INPUT_NAME}" ] && tag_cmd+=(--name="${INPUT_NAME}")
+elif [ -n "${INPUT_IMAGE_DIGEST}" ]; then
+  tag_cmd+=(--image-digest="${INPUT_IMAGE_DIGEST}")
 else
   tag_cmd+=("${INPUT_SBOM_ID}" "${INPUT_SBOM_VERSION_ID}")
 fi
+# The input checks above allow name only with commit-sha or image-digest.
+[ -n "${INPUT_NAME}" ] && tag_cmd+=(--name="${INPUT_NAME}")
 tag_cmd+=("${INPUT_VALUE}" --label="${INPUT_LABEL}" --tenant-endpoint="${INPUT_TENANT_ENDPOINT}")
 [ -n "${commit_time}" ] && tag_cmd+=(--commit-time="${commit_time}")
 "${tag_cmd[@]}" >"${stdout_file}" 2>"${stderr_file}"
