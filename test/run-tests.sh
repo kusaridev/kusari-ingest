@@ -155,6 +155,11 @@ cat > "$WORK/by-time.json" <<'EOF'
  "image": {"sbom_id": 42, "version_id": 99, "result": "created", "ended_version_ids": []},
  "source": {"sbom_id": 7, "name": "app-src", "version_id": 69, "version_found_by": "newest_before_commit", "result": "created", "ended_version_ids": []}}
 EOF
+cat > "$WORK/image-only.json" <<'EOF'
+{"label": "environment", "value": "prod",
+ "image": {"sbom_id": 42, "version_id": 99, "result": "created", "ended_version_ids": []}}
+EOF
+echo '{"label": "environment", "value": "prod"}' > "$WORK/nothing.json"
 echo '{"committer": {"date": "2026-10-01T12:00:00Z"}}' > "$WORK/commit.json"
 
 # Runs the tagging script as its action.yaml step does. Extra VAR=value
@@ -173,31 +178,33 @@ run_tag() {
     "$@" bash "$REPO_DIR/tag-deployment/entrypoint.sh" 2>&1)
 }
 
-# --- happy path: commit time looked up, tagged, result output set ---
-out=$(run_tag)
+# --- happy path: commit time looked up, tagged, result output set; name unused with the IDs ---
+out=$(run_tag INPUT_NAME=acme/api)
 assert_eq "tag happy path exits 0" "0" "$?"
 assert_contains "commit lookup hits the git commits API for github.sha" \
   "https://api.github.com/repos/kusaridev/e2e/git/commits/abc123" "$out"
 assert_contains "commit lookup authenticates with github-token" "Authorization: Bearer gh-token" "$out"
-assert_contains "tag-deployment gets IDs, label, tenant and looked-up commit time" \
+assert_contains "tag-deployment gets IDs, label, tenant and looked-up commit time, not name" \
   "tag-deployment 42 99 prod --label=environment --tenant-endpoint=https://demo.api.us.kusari.cloud --commit-time=2026-10-01T12:00:00Z" "$out"
 assert_eq "result output holds the CLI's JSON" "created" \
   "$(sed '1d;$d' "$WORK/tag-output" | jq -r '.source.result')"
+assert_contains "log names the input that tagged" "Deployment tagged by sbom-id and sbom-version-id." "$out"
 assert_not_contains "no annotations on success" "title=" "$out"
 
-# --- commit-sha and name: lookup and CLI use the SHA, not github.sha (wrong code: passing the IDs, or looking up github.sha) ---
+# --- commit-sha and name, with only sbom-id: lookup and CLI use the SHA, not github.sha
+#     (wrong code: trying the IDs when only one is set, or looking up github.sha) ---
 SHA=0123456789abcdef0123456789abcdef01234567
-out=$(run_tag INPUT_SBOM_ID= INPUT_SBOM_VERSION_ID= INPUT_COMMIT_SHA=$SHA INPUT_NAME=acme/api)
+out=$(run_tag INPUT_SBOM_VERSION_ID= INPUT_COMMIT_SHA=$SHA INPUT_NAME=acme/api)
 assert_eq "commit-sha run exits 0" "0" "$?"
 assert_contains "commit lookup reads commit-sha" "https://api.github.com/repos/kusaridev/e2e/git/commits/$SHA" "$out"
 assert_eq "tag-deployment gets commit-sha and name instead of IDs" \
   "mock tag-deployment: platform sboms tag-deployment --commit-sha=$SHA --name=acme/api prod --label=environment --tenant-endpoint=https://demo.api.us.kusari.cloud --commit-time=2026-10-01T12:00:00Z" \
   "$(grep 'mock tag-deployment' <<<"$out")"
 
-# --- image-digest and name, source picked by time: passed as is, no commit time lookup or warning
-#     (wrong code: looking up github.sha and passing its time, warning "Commit time not found", or dropping name) ---
+# --- image-digest and name with the IDs, digest tags, source picked by time: only the digest tried, no commit time lookup or warning
+#     (wrong code: also trying the IDs, looking up github.sha up front, warning "Commit time not found", or dropping name) ---
 DIGEST=ghcr.io/acme/api@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-out=$(run_tag INPUT_SBOM_ID= INPUT_SBOM_VERSION_ID= INPUT_IMAGE_DIGEST=$DIGEST INPUT_NAME=acme/api MOCK_TAG_OUTPUT="$WORK/by-time.json")
+out=$(run_tag INPUT_IMAGE_DIGEST=$DIGEST INPUT_NAME=acme/api MOCK_TAG_OUTPUT="$WORK/by-time.json")
 assert_eq "image-digest run exits 0" "0" "$?"
 assert_eq "tag-deployment gets image-digest and name, no commit time" \
   "mock tag-deployment: platform sboms tag-deployment --image-digest=$DIGEST --name=acme/api prod --label=environment --tenant-endpoint=https://demo.api.us.kusari.cloud" \
@@ -211,27 +218,54 @@ out=$(run_tag INPUT_SBOM_ID= INPUT_SBOM_VERSION_ID= INPUT_COMMIT_SHA=$SHA INPUT_
   MOCK_TAG_ERROR=$'2 image SBOMs at commit abc, so nothing was tagged; pass --name to pick one:\n  ghcr.io/acme/api (SBOM 42)\n  ghcr.io/acme/web (SBOM 43)')
 assert_eq "failed tag passes by default" "0" "$?"
 assert_contains "failed tag warns with the CLI's whole error" \
-  "::warning title=Deployment tag failed::2 image SBOMs at commit abc, so nothing was tagged; pass --name to pick one:%0A  ghcr.io/acme/api (SBOM 42)%0A  ghcr.io/acme/web (SBOM 43)" "$out"
+  "::warning title=Deployment tag failed::commit-sha: 2 image SBOMs at commit abc, so nothing was tagged; pass --name to pick one:%0A  ghcr.io/acme/api (SBOM 42)%0A  ghcr.io/acme/web (SBOM 43)" "$out"
 assert_contains "commit-time input passed as is" "--commit-time=2026-09-30T08:00:00Z" "$out"
 assert_not_contains "commit-time input skips the API lookup" "mock curl" "$out"
 
-# --- same with fail-on-error: true (wrong code: ignoring fail-on-error) ---
-out=$(run_tag MOCK_TAG_ERROR="boom" INPUT_FAIL_ON_ERROR=true)
-assert_eq "failed tag fails with fail-on-error" "1" "$?"
+# --- all three and name, digest and IDs tag nothing, commit lookup 403: digest, then one lookup and IDs without name, then commit-sha;
+#     notice and summary list the earlier errors; result is the tagging run's JSON
+#     (wrong code: refusing the mix, another order, passing name to the IDs, looking up before the digest or again after it failed,
+#     or appending every run's JSON to result) ---
+out=$(run_tag INPUT_IMAGE_DIGEST=$DIGEST INPUT_COMMIT_SHA=$SHA INPUT_NAME=acme/api MOCK_CURL_STATUS=403 \
+  MOCK_TAG_OUTPUT_DIGEST="$WORK/nothing.json" MOCK_TAG_ERROR_DIGEST="no image SBOM version has digest sha256:0123" \
+  MOCK_TAG_OUTPUT_IDS="$WORK/nothing.json" MOCK_TAG_ERROR_IDS="SBOM 42 not found")
+assert_eq "fallback run exits 0" "0" "$?"
+assert_eq "inputs tried in order, commit time looked up once before the IDs" \
+"mock tag-deployment: platform sboms tag-deployment --image-digest=$DIGEST --name=acme/api prod --label=environment --tenant-endpoint=https://demo.api.us.kusari.cloud
+mock curl
+mock tag-deployment: platform sboms tag-deployment 42 99 prod --label=environment --tenant-endpoint=https://demo.api.us.kusari.cloud
+mock tag-deployment: platform sboms tag-deployment --commit-sha=$SHA --name=acme/api prod --label=environment --tenant-endpoint=https://demo.api.us.kusari.cloud" \
+  "$(grep -E '^mock (curl|tag-deployment)' <<<"$out" | sed 's/^mock curl: .*/mock curl/')"
+FELL_BACK="Deployment tagged by commit-sha after these inputs tagged nothing:
+image-digest: no image SBOM version has digest sha256:0123
+sbom-id and sbom-version-id: SBOM 42 not found"
+assert_contains "fallback notice lists each earlier input's error" \
+  "::notice title=Deployment tagged by commit-sha::${FELL_BACK//$'\n'/%0A}" "$out"
+assert_eq "fallback notice in step summary" "$FELL_BACK" "$(cat "$WORK/tag-summary")"
+assert_eq "result output holds only the tagging run's JSON" "42" \
+  "$(sed '1d;$d' "$WORK/tag-output" | jq -r '.image.sbom_id')"
 
-# --- one form at a time: failed tag naming the inputs, CLI not run (wrong code: running the CLI with a mixed form) ---
-check_rejected() {
-  local case_name="$1" message="$2"; shift 2
-  out=$(run_tag "$@")
-  assert_contains "$case_name: failed tag says which inputs to pass" "::warning title=Deployment tag failed::$message" "$out"
-  assert_not_contains "$case_name: CLI not run" "mock tag-deployment" "$out"
-}
-ONE_FORM="Pass only one of: sbom-id and sbom-version-id, commit-sha, or image-digest."
-check_rejected "commit-sha with IDs" "$ONE_FORM" INPUT_COMMIT_SHA=$SHA
-check_rejected "image-digest with IDs" "$ONE_FORM" INPUT_IMAGE_DIGEST=$DIGEST
-check_rejected "image-digest with commit-sha" "$ONE_FORM" INPUT_SBOM_ID= INPUT_SBOM_VERSION_ID= INPUT_COMMIT_SHA=$SHA INPUT_IMAGE_DIGEST=$DIGEST
-check_rejected "name without commit-sha or image-digest" "name picks an image SBOM at commit-sha or image-digest, so it needs one of them." INPUT_NAME=acme/api
-check_rejected "no IDs, commit-sha or image-digest" "Pass sbom-id and sbom-version-id, commit-sha, or image-digest." INPUT_SBOM_VERSION_ID=
+# --- digest tags the image, then the source fails: stops there (wrong code: falling back on any non-zero exit,
+#     which could tag a second image SBOM version) ---
+out=$(run_tag INPUT_IMAGE_DIGEST=$DIGEST \
+  MOCK_TAG_OUTPUT_DIGEST="$WORK/image-only.json" MOCK_TAG_ERROR_DIGEST="tagging source SBOM 7: 503 Service Unavailable")
+assert_contains "image tagged then failed: failed tag with that error" \
+  "::warning title=Deployment tag failed::image-digest: tagging source SBOM 7: 503 Service Unavailable" "$out"
+assert_not_contains "image tagged then failed: IDs not tried" "tag-deployment 42 99" "$out"
+
+# --- every input tags nothing, fail-on-error: true: the error lists each input's error in order
+#     (wrong code: reporting only the last error, or ignoring fail-on-error) ---
+out=$(run_tag INPUT_IMAGE_DIGEST=$DIGEST INPUT_FAIL_ON_ERROR=true MOCK_TAG_OUTPUT="$WORK/nothing.json" \
+  MOCK_TAG_ERROR_DIGEST="no image SBOM version has digest sha256:0123" MOCK_TAG_ERROR_IDS="SBOM 42 not found")
+assert_eq "all inputs failed fails with fail-on-error" "1" "$?"
+assert_contains "all inputs failed: error lists each one" \
+  "::error title=Deployment tag failed::image-digest: no image SBOM version has digest sha256:0123%0Asbom-id and sbom-version-id: SBOM 42 not found" "$out"
+
+# --- only one ID, with name: failed tag naming the inputs, CLI not run (wrong code: running the CLI with an empty ID) ---
+out=$(run_tag INPUT_SBOM_VERSION_ID= INPUT_NAME=acme/api)
+assert_contains "only one ID: failed tag says which inputs to pass" \
+  "::warning title=Deployment tag failed::Pass sbom-id and sbom-version-id, commit-sha, or image-digest." "$out"
+assert_not_contains "only one ID: CLI not run" "mock tag-deployment" "$out"
 
 # --- source not tagged after a failed lookup: only the not-tagged warning and summary line
 #     (wrong code: missing it on exit 0, or warning about the commit time whenever the source didn't match the commit) ---
