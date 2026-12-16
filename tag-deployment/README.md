@@ -132,9 +132,9 @@ Pass whichever of `image-digest`, both IDs and `commit-sha` the pipeline has. Th
 
 The action moves to the next input only when the CLI tagged no image SBOM version. If it tagged the image version and a later step failed, such as tagging the source SBOM, the action stops and reports that as a failed tag, so one run never tags two image SBOM versions. The log says which input tagged. When an earlier one tagged nothing, a "Deployment tagged by `<input>`" notice, and the same line in the step summary, gives each earlier input's error.
 
-Set `fallback: false` to try only the first input passed, so that its failure is a failed tag instead of a quiet fallback to the next.
+To have an input's failure show as a failed tag instead of a fallback to the next, pass only that input.
 
-Passing none of them, or `name` without `image-digest` or `commit-sha`, is a failed tag and the CLI is not run.
+Passing none of them is a failed tag and the CLI is not run.
 
 ### Failures warn by default
 
@@ -207,10 +207,6 @@ When using an [API key](https://docs.us.kusari.cloud/administration/api-keys), i
 ### `token-endpoint`
 
 **Required** - Kusari Platform auth token provider endpoint. Default: `https://auth.us.kusari.cloud/oauth2/token`
-
-### `fallback`
-
-**Optional** - When `true`, the inputs passed are tried in order (`image-digest`, then both IDs, then `commit-sha`) until one tags an image SBOM version. Otherwise only the first one passed is tried, and its failure is a failed tag. See [Passing more than one](#passing-more-than-one). Default: `true`
 
 ### `fail-on-error`
 

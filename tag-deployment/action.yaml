@@ -62,10 +62,6 @@ inputs:
     description: 'Internal use only. Platform API URL override for non-production (e.g. dev) environments. Leave unset for production.'
     required: false
     default: ""
-  fallback:
-    description: 'When "true", the inputs given are tried in order (image-digest, then both IDs, then commit-sha) until one tags an image SBOM version. Otherwise only the first one given is tried, and its failure is a failed tag.'
-    required: false
-    default: "true"
   fail-on-error:
     description: 'When "true", a failed tag fails the step. Otherwise it is a warning and the step passes.'
     required: false
@@ -134,5 +130,4 @@ runs:
         INPUT_PLATFORM_URL: ${{ inputs.platform-url }}
         # Same case-insensitive comparison as the install step's continue-on-error.
         INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error == 'true' }}
-        INPUT_FALLBACK: ${{ inputs.fallback == 'true' }}
       run: bash "${GITHUB_ACTION_PATH}/entrypoint.sh"

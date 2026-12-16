@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs `kusari platform sboms tag-deployment` for tag-deployment/action.yaml, once per input
-# given until one tags the image SBOM version, unless INPUT_FALLBACK isn't "true".
+# given until one tags the image SBOM version.
 # Inputs arrive as INPUT_* environment variables. A failed tag warns unless
 # INPUT_FAIL_ON_ERROR is "true"; a failed commit time lookup only ever warns.
 
@@ -40,12 +40,8 @@ inputs=()
 [ -n "${INPUT_SBOM_ID}" ] && [ -n "${INPUT_SBOM_VERSION_ID}" ] && inputs+=("sbom-id and sbom-version-id")
 [ -n "${INPUT_COMMIT_SHA}" ] && inputs+=("commit-sha")
 if [ "${#inputs[@]}" -eq 0 ]; then
-  if [ -n "${INPUT_NAME}" ]; then
-    tag_failed "name picks an image SBOM at commit-sha or image-digest, so it needs one of them. Pass commit-sha or image-digest, or drop name."
-  fi
   tag_failed "Pass sbom-id and sbom-version-id, commit-sha, or image-digest. The root kusari-ingest action sets the sbom-id and sbom-version-id outputs only when results-file or map-components is set."
 fi
-[ "${INPUT_FALLBACK}" = "true" ] || inputs=("${inputs[0]}")
 
 if ! command -v kusari >/dev/null; then
   tag_failed "The kusari CLI is not installed. See the Install kusari CLI step's log."

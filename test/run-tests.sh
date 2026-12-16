@@ -174,7 +174,7 @@ run_tag() {
     INPUT_COMMIT_TIME= INPUT_GITHUB_TOKEN=gh-token \
     INPUT_TENANT_ENDPOINT=https://demo.api.us.kusari.cloud INPUT_CLIENT_ID=a INPUT_CLIENT_SECRET=b \
     INPUT_TOKEN_ENDPOINT=https://auth.us.kusari.cloud/oauth2/token INPUT_CONSOLE_URL= INPUT_PLATFORM_URL= \
-    INPUT_FAIL_ON_ERROR=false INPUT_FALLBACK=true \
+    INPUT_FAIL_ON_ERROR=false \
     "$@" bash "$REPO_DIR/tag-deployment/entrypoint.sh" 2>&1)
 }
 
@@ -253,13 +253,6 @@ assert_contains "image tagged then failed: failed tag with that error" \
   "::warning title=Deployment tag failed::image-digest: tagging source SBOM 7: 503 Service Unavailable" "$out"
 assert_not_contains "image tagged then failed: IDs not tried" "tag-deployment 42 99" "$out"
 
-# --- fallback: false, digest tags nothing: failed tag with its error (wrong code: ignoring fallback) ---
-out=$(run_tag INPUT_IMAGE_DIGEST=$DIGEST INPUT_FALLBACK=false \
-  MOCK_TAG_OUTPUT_DIGEST="$WORK/nothing.json" MOCK_TAG_ERROR_DIGEST="no image SBOM version has digest sha256:0123")
-assert_contains "fallback off: failed tag with the first input's error" \
-  "::warning title=Deployment tag failed::image-digest: no image SBOM version has digest sha256:0123" "$out"
-assert_not_contains "fallback off: IDs not tried" "tag-deployment 42 99" "$out"
-
 # --- every input tags nothing, fail-on-error: true: the error lists each input's error in order
 #     (wrong code: reporting only the last error, or ignoring fail-on-error) ---
 out=$(run_tag INPUT_IMAGE_DIGEST=$DIGEST INPUT_FAIL_ON_ERROR=true MOCK_TAG_OUTPUT="$WORK/nothing.json" \
@@ -268,15 +261,11 @@ assert_eq "all inputs failed fails with fail-on-error" "1" "$?"
 assert_contains "all inputs failed: error lists each one" \
   "::error title=Deployment tag failed::image-digest: no image SBOM version has digest sha256:0123%0Asbom-id and sbom-version-id: SBOM 42 not found" "$out"
 
-# --- nothing to tag by: failed tag naming the inputs, CLI not run (wrong code: running the CLI with an empty ID) ---
-check_rejected() {
-  local case_name="$1" message="$2"; shift 2
-  out=$(run_tag "$@")
-  assert_contains "$case_name: failed tag says which inputs to pass" "::warning title=Deployment tag failed::$message" "$out"
-  assert_not_contains "$case_name: CLI not run" "mock tag-deployment" "$out"
-}
-check_rejected "name with only one ID" "name picks an image SBOM at commit-sha or image-digest, so it needs one of them." INPUT_SBOM_VERSION_ID= INPUT_NAME=acme/api
-check_rejected "only one ID" "Pass sbom-id and sbom-version-id, commit-sha, or image-digest." INPUT_SBOM_VERSION_ID=
+# --- only one ID, with name: failed tag naming the inputs, CLI not run (wrong code: running the CLI with an empty ID) ---
+out=$(run_tag INPUT_SBOM_VERSION_ID= INPUT_NAME=acme/api)
+assert_contains "only one ID: failed tag says which inputs to pass" \
+  "::warning title=Deployment tag failed::Pass sbom-id and sbom-version-id, commit-sha, or image-digest." "$out"
+assert_not_contains "only one ID: CLI not run" "mock tag-deployment" "$out"
 
 # --- source not tagged after a failed lookup: only the not-tagged warning and summary line
 #     (wrong code: missing it on exit 0, or warning about the commit time whenever the source didn't match the commit) ---
