@@ -14,7 +14,9 @@
 #   platform sboms tag-deployment
 #                       - prints its argv on stderr and $MOCK_TAG_OUTPUT on
 #                         stdout. With $MOCK_TAG_ERROR set, also prints it as a
-#                         cobra "Error: " line and exits 1.
+#                         cobra "Error: " line and exits 1. $MOCK_TAG_OUTPUT_<BY>
+#                         and $MOCK_TAG_ERROR_<BY>, BY being DIGEST, IDS or
+#                         COMMIT, override them for that form of the command.
 set -euo pipefail
 
 if [ "${1:-}" = "--version" ]; then
@@ -60,9 +62,18 @@ case "${1:-} ${2:-}" in
     ;;
   "platform sboms")
     echo "mock tag-deployment: $*" >&2
-    cat "${MOCK_TAG_OUTPUT:?MOCK_TAG_OUTPUT must point to a tag-deployment output fixture}"
-    if [ -n "${MOCK_TAG_ERROR:-}" ]; then
-      echo "Error: ${MOCK_TAG_ERROR}" >&2
+    by=IDS
+    for a in "$@"; do
+      case "$a" in
+        --image-digest=*) by=DIGEST ;;
+        --commit-sha=*) by=COMMIT ;;
+      esac
+    done
+    output_var="MOCK_TAG_OUTPUT_${by}" error_var="MOCK_TAG_ERROR_${by}"
+    cat "${!output_var:-${MOCK_TAG_OUTPUT:?MOCK_TAG_OUTPUT must point to a tag-deployment output fixture}}"
+    error="${!error_var:-${MOCK_TAG_ERROR:-}}"
+    if [ -n "${error}" ]; then
+      echo "Error: ${error}" >&2
       exit 1
     fi
     ;;
